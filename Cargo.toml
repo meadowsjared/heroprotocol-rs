@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "crates/heroprotocol-node"]
+
+[package]
+name = "heroprotocol"
+version = "2.0.2"
+edition = "2024"
+description = "Rust port of heroprotocol to decode Heroes of the Storm replay files (.StormReplay)."
+license = "ISC"
+
+[lib]
+name = "heroprotocol"
+path = "src/lib.rs"
+
+[[bin]]
+name = "heroprotocol"
+path = "src/bin/heroprotocol.rs"
+
+[[bin]]
+name = "extract"
+path = "src/bin/extract.rs"
+
+[[bin]]
+name = "query"
+path = "src/bin/query.rs"
+
+[dependencies]
+bzip2 = "0.5"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[dev-dependencies]
+md-5 = "0.10"

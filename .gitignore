@@ -2,10 +2,11 @@
 *.json
 replays
 dist
+/target
+*.node
 
-# Auto Generation
-src/
-lib/protocol*.js
+# Legacy Python clone from postinstall.js
+src/heroprotocol/
 
 # Logs
 logs

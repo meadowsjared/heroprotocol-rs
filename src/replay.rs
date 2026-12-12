@@ -1,0 +1,133 @@
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::mpq::MpqArchive;
+use crate::protocol::Protocol;
+use crate::protocols::{default_protocol, get_protocol};
+
+pub const HEADER: &str = "header";
+pub const DETAILS: &str = "replay.details";
+pub const INITDATA: &str = "replay.initdata";
+pub const GAME_EVENTS: &str = "replay.game.events";
+pub const MESSAGE_EVENTS: &str = "replay.message.events";
+pub const TRACKER_EVENTS: &str = "replay.tracker.events";
+pub const ATTRIBUTES_EVENTS: &str = "replay.attributes.events";
+
+pub const FILES: &[&str] = &[
+    HEADER,
+    DETAILS,
+    INITDATA,
+    GAME_EVENTS,
+    MESSAGE_EVENTS,
+    TRACKER_EVENTS,
+    ATTRIBUTES_EVENTS,
+];
+
+/// An opened `.StormReplay` archive bound to its matching protocol version.
+pub struct ReplayArchive {
+    mpq: MpqArchive,
+    base_build: u32,
+    protocol: &'static Protocol,
+    header: Value,
+}
+
+impl ReplayArchive {
+    /// Open a `.StormReplay` file from disk and detect its protocol build.
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let mpq = MpqArchive::open(path)?;
+        Self::from_mpq(mpq)
+    }
+
+    /// Parse a `.StormReplay` from in-memory bytes and detect its protocol build.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let mpq = MpqArchive::from_bytes(bytes, true)?;
+        Self::from_mpq(mpq)
+    }
+
+    fn from_mpq(mpq: MpqArchive) -> Result<Self> {
+        let user_data = mpq
+            .user_data_content()
+            .ok_or_else(|| Error::InvalidMpqHeader("missing MPQ user data header".to_string()))?;
+
+        let initial_header = default_protocol().decode_replay_header(user_data)?;
+        let base_build = initial_header
+            .get("m_version")
+            .and_then(|v| v.get("m_baseBuild"))
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| Error::Corrupted("missing m_version.m_baseBuild in header".to_string()))?
+            as u32;
+
+        let protocol = get_protocol(base_build).ok_or(Error::UnsupportedProtocol(base_build))?;
+        let header = protocol.decode_replay_header(user_data)?;
+
+        Ok(Self {
+            mpq,
+            base_build,
+            protocol,
+            header,
+        })
+    }
+
+    pub fn base_build(&self) -> u32 {
+        self.base_build
+    }
+
+    pub fn protocol(&self) -> &'static Protocol {
+        self.protocol
+    }
+
+    pub fn mpq(&self) -> &MpqArchive {
+        &self.mpq
+    }
+
+    pub fn header(&self) -> &Value {
+        &self.header
+    }
+
+    /// Decode a supported replay section (`header`, `replay.details`, `replay.initdata`,
+    /// `replay.game.events`, `replay.message.events`, `replay.tracker.events`,
+    /// or `replay.attributes.events`).
+    pub fn get(&self, part: &str) -> Result<Value> {
+        match part {
+            HEADER => Ok(self.header.clone()),
+            DETAILS => {
+                let bytes = self.mpq.read_file(DETAILS)?;
+                self.protocol.decode_replay_details(&bytes)
+            }
+            INITDATA => {
+                let bytes = self.mpq.read_file(INITDATA)?;
+                self.protocol.decode_replay_initdata(&bytes)
+            }
+            GAME_EVENTS => {
+                let bytes = self.mpq.read_file(GAME_EVENTS)?;
+                Ok(Value::Array(
+                    self.protocol.decode_replay_game_events(&bytes)?,
+                ))
+            }
+            MESSAGE_EVENTS => {
+                let bytes = self.mpq.read_file(MESSAGE_EVENTS)?;
+                Ok(Value::Array(
+                    self.protocol.decode_replay_message_events(&bytes)?,
+                ))
+            }
+            TRACKER_EVENTS => {
+                let bytes = self.mpq.read_file(TRACKER_EVENTS)?;
+                Ok(Value::Array(
+                    self.protocol.decode_replay_tracker_events(&bytes)?,
+                ))
+            }
+            ATTRIBUTES_EVENTS => {
+                let bytes = self.mpq.read_file(ATTRIBUTES_EVENTS)?;
+                self.protocol.decode_replay_attributes_events(&bytes)
+            }
+            other => Err(Error::FileNotFound(other.to_string())),
+        }
+    }
+
+    /// Read raw, undecoded bytes for any file inside the MPQ archive (e.g. `replay.server.battlelobby`).
+    pub fn read_raw(&self, filename: &str) -> Result<Vec<u8>> {
+        self.mpq.read_file(filename)
+    }
+}
