@@ -6,6 +6,8 @@ name = "heroprotocol"
 version = "2.0.2"
 edition = "2024"
 description = "Rust port of heroprotocol to decode Heroes of the Storm replay files (.StormReplay)."
+repository = "https://github.com/meadowsjared/heroprotocol"
+readme = "README.md"
 license = "ISC"
 
 [lib]

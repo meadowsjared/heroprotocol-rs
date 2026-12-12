@@ -1,7 +1,19 @@
 {
-  "name": "heroprotocol",
+  "name": "@meadowsjared/heroprotocol",
   "version": "3.0.1",
   "description": "Rust-powered Heroes of the Storm (.StormReplay) parser with Node.js native bindings.",
+  "author": "Jared Meadows",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/meadowsjared/heroprotocol.git"
+  },
+  "homepage": "https://github.com/meadowsjared/heroprotocol#readme",
+  "bugs": {
+    "url": "https://github.com/meadowsjared/heroprotocol/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "index.js",
   "module": "index.mjs",
   "types": "index.d.ts",
