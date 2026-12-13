@@ -1,6 +1,10 @@
-use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
-use crate::decoders::{BitPackedBuffer, BitPackedDecoder, Decoder, TypeInfo, VersionDecoder};
+use serde_json::Value;
+
+use crate::decoders::{
+    BitPackedBuffer, BitPackedDecoder, Decoder, JsonSink, TypeInfo, ValueSink, VersionDecoder,
+};
 use crate::error::{Error, Result};
 
 /// Mapping from a protocol event ID to its `typeinfos` index and event name.
@@ -31,70 +35,151 @@ pub struct Protocol {
 impl Protocol {
     /// Decode the replay header (`NNet.Replay.SHeader`).
     pub fn decode_replay_header(&self, contents: &[u8]) -> Result<Value> {
+        self.decode_replay_header_with(contents, &mut JsonSink)
+    }
+
+    pub fn decode_replay_header_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         let mut decoder = VersionDecoder::new(contents, self.typeinfos);
-        decoder.instance(self.replay_header_typeid)
+        decoder.instance(self.replay_header_typeid, sink)
     }
 
     /// Decode `replay.details` (`NNet.Game.SDetails`).
     pub fn decode_replay_details(&self, contents: &[u8]) -> Result<Value> {
+        self.decode_replay_details_with(contents, &mut JsonSink)
+    }
+
+    pub fn decode_replay_details_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         let mut decoder = VersionDecoder::new(contents, self.typeinfos);
-        decoder.instance(self.game_details_typeid)
+        decoder.instance(self.game_details_typeid, sink)
     }
 
     /// Decode `replay.initdata` (`NNet.Replay.SInitData`).
     pub fn decode_replay_initdata(&self, contents: &[u8]) -> Result<Value> {
+        self.decode_replay_initdata_with(contents, &mut JsonSink)
+    }
+
+    pub fn decode_replay_initdata_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
-        decoder.instance(self.replay_initdata_typeid)
+        decoder.instance(self.replay_initdata_typeid, sink)
     }
 
     /// Decode all events from `replay.game.events`.
     pub fn decode_replay_game_events(&self, contents: &[u8]) -> Result<Vec<Value>> {
         let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
-        self.decode_event_stream(
+        self.decode_event_stream_vec(
             &mut decoder,
             self.game_eventid_typeid,
             self.game_event_types,
             true,
+            &mut JsonSink,
+        )
+    }
+
+    pub fn decode_replay_game_events_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
+        let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
+        self.decode_event_stream_sink(
+            &mut decoder,
+            self.game_eventid_typeid,
+            self.game_event_types,
+            true,
+            sink,
         )
     }
 
     /// Decode all events from `replay.message.events`.
     pub fn decode_replay_message_events(&self, contents: &[u8]) -> Result<Vec<Value>> {
         let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
-        self.decode_event_stream(
+        self.decode_event_stream_vec(
             &mut decoder,
             self.message_eventid_typeid,
             self.message_event_types,
             true,
+            &mut JsonSink,
+        )
+    }
+
+    pub fn decode_replay_message_events_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
+        let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
+        self.decode_event_stream_sink(
+            &mut decoder,
+            self.message_eventid_typeid,
+            self.message_event_types,
+            true,
+            sink,
         )
     }
 
     /// Decode all events from `replay.tracker.events`.
     pub fn decode_replay_tracker_events(&self, contents: &[u8]) -> Result<Vec<Value>> {
         let mut decoder = VersionDecoder::new(contents, self.typeinfos);
-        self.decode_event_stream(
+        self.decode_event_stream_vec(
             &mut decoder,
             self.tracker_eventid_typeid,
             self.tracker_event_types,
             false,
+            &mut JsonSink,
+        )
+    }
+
+    pub fn decode_replay_tracker_events_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
+        let mut decoder = VersionDecoder::new(contents, self.typeinfos);
+        self.decode_event_stream_sink(
+            &mut decoder,
+            self.tracker_eventid_typeid,
+            self.tracker_event_types,
+            false,
+            sink,
         )
     }
 
     /// Decode `replay.attributes.events`.
     pub fn decode_replay_attributes_events(&self, contents: &[u8]) -> Result<Value> {
+        self.decode_replay_attributes_events_with(contents, &mut JsonSink)
+    }
+
+    pub fn decode_replay_attributes_events_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         let mut buffer = BitPackedBuffer::new(contents, false);
-        let mut attributes = Map::new();
+        let mut attributes = sink.new_object(3)?;
 
         if !buffer.done() {
             let source = buffer.read_bits(8)?;
             let map_namespace = buffer.read_bits(32)?;
             let _count = buffer.read_bits(32)?;
 
-            attributes.insert("source".to_string(), Value::from(source));
-            attributes.insert("mapNameSpace".to_string(), Value::from(map_namespace));
+            let source_val = sink.int(source as i128)?;
+            let ns_val = sink.int(map_namespace as i128)?;
+            sink.object_insert(&mut attributes, "source", source_val)?;
+            sink.object_insert(&mut attributes, "mapNameSpace", ns_val)?;
 
-            let mut scopes: std::collections::BTreeMap<u64, std::collections::BTreeMap<u64, Vec<Value>>> =
-                std::collections::BTreeMap::new();
+            let mut scopes: BTreeMap<u64, BTreeMap<u64, Vec<S::Value>>> = BTreeMap::new();
 
             while !buffer.done() {
                 let namespace = buffer.read_bits(32)? as u64;
@@ -111,69 +196,119 @@ impl Protocol {
                     slice = &slice[..slice.len() - 1];
                 }
 
-                let mut entry = Map::new();
-                entry.insert("namespace".to_string(), Value::from(namespace));
-                entry.insert("attrid".to_string(), Value::from(attrid));
-                entry.insert(
-                    "value".to_string(),
-                    Value::String(String::from_utf8_lossy(slice).into_owned()),
-                );
+                let mut entry = sink.new_object(3)?;
+                let ns_entry = sink.int(namespace as i128)?;
+                let attr_entry = sink.int(attrid as i128)?;
+                let val_entry = sink.bytes_lossy(slice)?;
+                sink.object_insert(&mut entry, "namespace", ns_entry)?;
+                sink.object_insert(&mut entry, "attrid", attr_entry)?;
+                sink.object_insert(&mut entry, "value", val_entry)?;
+                let entry_val = sink.finish_object(entry)?;
 
                 scopes
                     .entry(scope)
                     .or_default()
                     .entry(attrid)
                     .or_default()
-                    .push(Value::Object(entry));
+                    .push(entry_val);
             }
 
-            let mut scopes_map = Map::new();
+            let mut scopes_obj = sink.new_object(scopes.len())?;
             for (scope, attrs) in scopes {
-                let mut attrs_map = Map::new();
+                let mut attrs_obj = sink.new_object(attrs.len())?;
                 for (attrid, vals) in attrs {
-                    attrs_map.insert(attrid.to_string(), Value::Array(vals));
+                    let mut arr = sink.new_array(vals.len())?;
+                    for (idx, v) in vals.into_iter().enumerate() {
+                        sink.array_set(&mut arr, idx, v)?;
+                    }
+                    let arr_val = sink.finish_array(arr)?;
+                    sink.object_insert_dynamic(&mut attrs_obj, &attrid.to_string(), arr_val)?;
                 }
-                scopes_map.insert(scope.to_string(), Value::Object(attrs_map));
+                let attrs_val = sink.finish_object(attrs_obj)?;
+                sink.object_insert_dynamic(&mut scopes_obj, &scope.to_string(), attrs_val)?;
             }
 
-            attributes.insert("scopes".to_string(), Value::Object(scopes_map));
+            let scopes_val = sink.finish_object(scopes_obj)?;
+            sink.object_insert(&mut attributes, "scopes", scopes_val)?;
         }
 
-        Ok(Value::Object(attributes))
+        sink.finish_object(attributes)
     }
 
-    fn decode_event_stream<D: Decoder>(
+    fn decode_event_stream_vec<S: ValueSink, D: Decoder<S>>(
         &self,
         decoder: &mut D,
         eventid_typeid: usize,
         event_types: &[EventType],
         decode_user_id: bool,
-    ) -> Result<Vec<Value>> {
+        sink: &mut S,
+    ) -> Result<Vec<S::Value>> {
         let mut events = Vec::new();
+        self.decode_event_stream_each(
+            decoder,
+            eventid_typeid,
+            event_types,
+            decode_user_id,
+            sink,
+            |ev| {
+                events.push(ev);
+                Ok(())
+            },
+        )?;
+        Ok(events)
+    }
+
+    fn decode_event_stream_sink<S: ValueSink, D: Decoder<S>>(
+        &self,
+        decoder: &mut D,
+        eventid_typeid: usize,
+        event_types: &[EventType],
+        decode_user_id: bool,
+        sink: &mut S,
+    ) -> Result<S::Value> {
+        let events = self.decode_event_stream_vec(
+            decoder,
+            eventid_typeid,
+            event_types,
+            decode_user_id,
+            sink,
+        )?;
+        let mut arr = sink.new_array(events.len())?;
+        for (idx, ev) in events.into_iter().enumerate() {
+            sink.array_set(&mut arr, idx, ev)?;
+        }
+        sink.finish_array(arr)
+    }
+
+    fn decode_event_stream_each<S: ValueSink, D: Decoder<S>>(
+        &self,
+        decoder: &mut D,
+        eventid_typeid: usize,
+        event_types: &[EventType],
+        decode_user_id: bool,
+        sink: &mut S,
+        mut on_event: impl FnMut(S::Value) -> Result<()>,
+    ) -> Result<()> {
         let mut gameloop: u64 = 0;
 
         while !decoder.done() {
             let start_bits = decoder.used_bits();
 
-            let delta_val = decoder.instance(self.svaruint32_typeid)?;
-            let delta = varuint32_value(&delta_val)
-                .ok_or_else(|| Error::Corrupted("invalid svaruint32".to_string()))?;
+            let delta = decoder.read_varuint32(self.svaruint32_typeid)?;
             gameloop += delta;
 
             let userid = if decode_user_id {
-                Some(decoder.instance(self.replay_userid_typeid)?)
+                Some(decoder.instance(self.replay_userid_typeid, sink)?)
             } else {
                 None
             };
 
-            let eventid_val = decoder.instance(eventid_typeid)?;
-            let eventid = eventid_val
-                .as_u64()
-                .ok_or_else(|| Error::Corrupted("invalid eventid".to_string()))?;
+            let eventid = decoder.read_uint(eventid_typeid)?;
 
             let event_type = event_types
-                .iter()
-                .find(|e| e.id == eventid)
+                .get(eventid as usize)
+                .filter(|e| e.id == eventid)
+                .or_else(|| event_types.iter().find(|e| e.id == eventid))
                 .ok_or_else(|| {
                     Error::Corrupted(format!(
                         "eventid({eventid}) at {}",
@@ -181,32 +316,16 @@ impl Protocol {
                     ))
                 })?;
 
-            let mut event = decoder.instance(event_type.type_id)?;
+            let mut event = decoder.instance(event_type.type_id, sink)?;
             decoder.byte_align();
             let bits = (decoder.used_bits() - start_bits) as u64;
 
-            if let Value::Object(ref mut map) = event {
-                map.insert("_event".to_string(), Value::String(event_type.name.to_string()));
-                map.insert("_eventid".to_string(), Value::from(eventid));
-                map.insert("_gameloop".to_string(), Value::from(gameloop));
-                if let Some(uid) = userid {
-                    map.insert("_userid".to_string(), uid);
-                }
-                map.insert("_bits".to_string(), Value::from(bits));
-            }
-
-            events.push(event);
+            sink.append_event_meta(&mut event, event_type.name, eventid, gameloop, userid, bits)?;
+            on_event(event)?;
         }
 
-        Ok(events)
+        Ok(())
     }
-}
-
-fn varuint32_value(value: &Value) -> Option<u64> {
-    value
-        .as_object()
-        .and_then(|map| map.values().next())
-        .and_then(|v| v.as_u64())
 }
 
 /// Combine a unit tag index and recycle count into a single unit tag.

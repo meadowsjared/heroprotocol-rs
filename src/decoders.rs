@@ -35,6 +35,164 @@ pub enum TypeInfo {
     Choice { min: i128, bits: u8, fields: &'static [ChoiceField] },
 }
 
+/// Target representation builder used by decoders to avoid intermediate allocations.
+pub trait ValueSink {
+    type Value;
+    type Array;
+    type Object;
+
+    fn null(&mut self) -> Result<Self::Value>;
+    fn bool(&mut self, v: bool) -> Result<Self::Value>;
+    fn int(&mut self, v: i128) -> Result<Self::Value>;
+    fn f32(&mut self, v: f32) -> Result<Self::Value>;
+    fn f64(&mut self, v: f64) -> Result<Self::Value>;
+    fn str(&mut self, s: &str) -> Result<Self::Value>;
+    fn bytes_lossy(&mut self, b: &[u8]) -> Result<Self::Value>;
+
+    fn new_array(&mut self, len: usize) -> Result<Self::Array>;
+    fn array_set(&mut self, arr: &mut Self::Array, idx: usize, val: Self::Value) -> Result<()>;
+    fn finish_array(&mut self, arr: Self::Array) -> Result<Self::Value>;
+
+    fn new_object(&mut self, capacity: usize) -> Result<Self::Object>;
+    fn object_insert(&mut self, obj: &mut Self::Object, key: &'static str, val: Self::Value) -> Result<()>;
+    fn object_insert_dynamic(&mut self, obj: &mut Self::Object, key: &str, val: Self::Value) -> Result<()>;
+    /// If `parent` is an object, merge its properties into `obj` and return `true`.
+    fn object_extend(&mut self, obj: &mut Self::Object, parent: Self::Value) -> Result<bool>;
+    fn finish_object(&mut self, obj: Self::Object) -> Result<Self::Value>;
+
+    /// Append standard `_event`, `_eventid`, `_gameloop`, `_userid`, `_bits` metadata to a decoded event object.
+    fn append_event_meta(
+        &mut self,
+        event: &mut Self::Value,
+        name: &'static str,
+        event_id: u64,
+        gameloop: u64,
+        userid: Option<Self::Value>,
+        bits: u64,
+    ) -> Result<()>;
+}
+
+/// Default [`ValueSink`] producing [`serde_json::Value`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JsonSink;
+
+impl ValueSink for JsonSink {
+    type Value = Value;
+    type Array = Vec<Value>;
+    type Object = Map<String, Value>;
+
+    #[inline]
+    fn null(&mut self) -> Result<Value> {
+        Ok(Value::Null)
+    }
+
+    #[inline]
+    fn bool(&mut self, v: bool) -> Result<Value> {
+        Ok(Value::Bool(v))
+    }
+
+    #[inline]
+    fn int(&mut self, v: i128) -> Result<Value> {
+        Ok(int_to_json(v))
+    }
+
+    #[inline]
+    fn f32(&mut self, v: f32) -> Result<Value> {
+        Ok(serde_json::Number::from_f64(v as f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null))
+    }
+
+    #[inline]
+    fn f64(&mut self, v: f64) -> Result<Value> {
+        Ok(serde_json::Number::from_f64(v)
+            .map(Value::Number)
+            .unwrap_or(Value::Null))
+    }
+
+    #[inline]
+    fn str(&mut self, s: &str) -> Result<Value> {
+        Ok(Value::String(s.to_string()))
+    }
+
+    #[inline]
+    fn bytes_lossy(&mut self, b: &[u8]) -> Result<Value> {
+        Ok(Value::String(String::from_utf8_lossy(b).into_owned()))
+    }
+
+    #[inline]
+    fn new_array(&mut self, len: usize) -> Result<Vec<Value>> {
+        Ok(Vec::with_capacity(len))
+    }
+
+    #[inline]
+    fn array_set(&mut self, arr: &mut Vec<Value>, _idx: usize, val: Value) -> Result<()> {
+        arr.push(val);
+        Ok(())
+    }
+
+    #[inline]
+    fn finish_array(&mut self, arr: Vec<Value>) -> Result<Value> {
+        Ok(Value::Array(arr))
+    }
+
+    #[inline]
+    fn new_object(&mut self, capacity: usize) -> Result<Map<String, Value>> {
+        Ok(Map::with_capacity(capacity))
+    }
+
+    #[inline]
+    fn object_insert(&mut self, obj: &mut Map<String, Value>, key: &'static str, val: Value) -> Result<()> {
+        obj.insert(key.to_string(), val);
+        Ok(())
+    }
+
+    #[inline]
+    fn object_insert_dynamic(&mut self, obj: &mut Map<String, Value>, key: &str, val: Value) -> Result<()> {
+        obj.insert(key.to_string(), val);
+        Ok(())
+    }
+
+    #[inline]
+    fn object_extend(&mut self, obj: &mut Map<String, Value>, parent: Value) -> Result<bool> {
+        if let Value::Object(parent_map) = parent {
+            for (k, v) in parent_map {
+                obj.insert(k, v);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    #[inline]
+    fn finish_object(&mut self, obj: Map<String, Value>) -> Result<Value> {
+        Ok(Value::Object(obj))
+    }
+
+    #[inline]
+    fn append_event_meta(
+        &mut self,
+        event: &mut Value,
+        name: &'static str,
+        event_id: u64,
+        gameloop: u64,
+        userid: Option<Value>,
+        bits: u64,
+    ) -> Result<()> {
+        if let Value::Object(map) = event {
+            map.insert("_event".to_string(), Value::String(name.to_string()));
+            map.insert("_eventid".to_string(), Value::from(event_id));
+            map.insert("_gameloop".to_string(), Value::from(gameloop));
+            if let Some(uid) = userid {
+                map.insert("_userid".to_string(), uid);
+            }
+            map.insert("_bits".to_string(), Value::from(bits));
+        }
+        Ok(())
+    }
+}
+
 /// Bit-level reader supporting big-endian (default) and little-endian bit packing.
 pub struct BitPackedBuffer<'a> {
     data: &'a [u8],
@@ -55,14 +213,17 @@ impl<'a> BitPackedBuffer<'a> {
         }
     }
 
+    #[inline]
     pub fn done(&self) -> bool {
         self.nextbits == 0 && self.used >= self.data.len()
     }
 
+    #[inline]
     pub fn used_bits(&self) -> usize {
         self.used * 8 - self.nextbits as usize
     }
 
+    #[inline]
     pub fn byte_align(&mut self) {
         self.nextbits = 0;
     }
@@ -77,6 +238,7 @@ impl<'a> BitPackedBuffer<'a> {
         format!("buffer({next_val:x}/{},[{}]={cur})", self.nextbits, self.used)
     }
 
+    #[inline]
     pub fn read_aligned_bytes(&mut self, bytes: usize) -> Result<&'a [u8]> {
         self.byte_align();
         let end = self
@@ -92,7 +254,16 @@ impl<'a> BitPackedBuffer<'a> {
         Ok(slice)
     }
 
+    #[inline]
     pub fn read_bits(&mut self, bits: u8) -> Result<i64> {
+        if bits > 0 && bits <= self.nextbits {
+            let mask = ((1u16 << bits) - 1) as u8;
+            let val = (self.next & mask) as i64;
+            self.next = self.next.checked_shr(bits as u32).unwrap_or(0);
+            self.nextbits -= bits;
+            return Ok(val);
+        }
+
         let mut result: i32 = 0;
         let mut resultbits: u32 = 0;
         let total_bits = bits as u32;
@@ -135,12 +306,16 @@ impl<'a> BitPackedBuffer<'a> {
 }
 
 /// Common interface implemented by both `BitPackedDecoder` and `VersionDecoder`.
-pub trait Decoder {
-    fn instance(&mut self, type_id: usize) -> Result<Value>;
+pub trait Decoder<S: ValueSink = JsonSink> {
+    fn instance(&mut self, type_id: usize, sink: &mut S) -> Result<S::Value>;
     fn byte_align(&mut self);
     fn done(&self) -> bool;
     fn used_bits(&self) -> usize;
     fn debug_state(&self) -> String;
+    /// Decode a `SVarUint32` delta directly as `u64` without allocating an object.
+    fn read_varuint32(&mut self, type_id: usize) -> Result<u64>;
+    /// Decode an integer type directly as `u64` without allocating a `Value`.
+    fn read_uint(&mut self, type_id: usize) -> Result<u64>;
 }
 
 /// Decoder for bit-packed streams (`replay.initdata`, `replay.game.events`, `replay.message.events`).
@@ -157,124 +332,164 @@ impl<'a> BitPackedDecoder<'a> {
         }
     }
 
+    #[inline]
     fn read_int(&mut self, min: i128, bits: u8) -> Result<i128> {
         let raw = self.buffer.read_bits(bits)? as i128;
         Ok(min + raw)
     }
 
-    fn decode_struct(&mut self, fields: &[StructField]) -> Result<Value> {
-        let mut map = Map::new();
+    fn decode_struct<S: ValueSink>(
+        &mut self,
+        fields: &[StructField],
+        sink: &mut S,
+    ) -> Result<S::Value> {
+        let mut obj = sink.new_object(fields.len())?;
         for field in fields {
+            let val = self.instance(field.type_id, sink)?;
             if field.name == "__parent" {
-                let parent = self.instance(field.type_id)?;
-                if let Value::Object(parent_map) = parent {
-                    for (k, v) in parent_map {
-                        map.insert(k, v);
-                    }
-                } else if fields.is_empty() {
-                    return Ok(parent);
-                } else {
-                    map.insert(field.name.to_string(), parent);
+                if !sink.object_extend(&mut obj, val)? {
+                    return sink.finish_object(obj);
                 }
             } else {
-                let val = self.instance(field.type_id)?;
-                map.insert(field.name.to_string(), val);
+                sink.object_insert(&mut obj, field.name, val)?;
             }
         }
-        Ok(Value::Object(map))
+        sink.finish_object(obj)
     }
 
-    fn decode_choice(&mut self, min: i128, bits: u8, fields: &[ChoiceField]) -> Result<Value> {
+    fn decode_choice<S: ValueSink>(
+        &mut self,
+        min: i128,
+        bits: u8,
+        fields: &[ChoiceField],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         let tag = self.read_int(min, bits)?;
         let field = fields
-            .iter()
-            .find(|f| f.tag as i128 == tag)
+            .get(tag as usize)
+            .filter(|f| f.tag as i128 == tag)
+            .or_else(|| fields.iter().find(|f| f.tag as i128 == tag))
             .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
-        let mut map = Map::new();
-        map.insert(field.name.to_string(), self.instance(field.type_id)?);
-        Ok(Value::Object(map))
+        let mut obj = sink.new_object(1)?;
+        let val = self.instance(field.type_id, sink)?;
+        sink.object_insert(&mut obj, field.name, val)?;
+        sink.finish_object(obj)
     }
 }
 
-impl<'a> Decoder for BitPackedDecoder<'a> {
-    fn instance(&mut self, type_id: usize) -> Result<Value> {
+impl<'a, S: ValueSink> Decoder<S> for BitPackedDecoder<'a> {
+    fn instance(&mut self, type_id: usize, sink: &mut S) -> Result<S::Value> {
         let info = *self
             .typeinfos
             .get(type_id)
             .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
 
         match info {
-            TypeInfo::Int { min, bits } => Ok(int_to_json(self.read_int(min, bits)?)),
-            TypeInfo::Bool => Ok(Value::Bool(self.read_int(0, 1)? != 0)),
-            TypeInfo::Null => Ok(Value::Null),
+            TypeInfo::Int { min, bits } => sink.int(self.read_int(min, bits)?),
+            TypeInfo::Bool => sink.bool(self.read_int(0, 1)? != 0),
+            TypeInfo::Null => sink.null(),
             TypeInfo::Fourcc => {
                 let bytes = self.buffer.read_unaligned_bytes(4)?;
-                Ok(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+                sink.bytes_lossy(&bytes)
             }
             TypeInfo::Real32 => {
                 let bytes = self.buffer.read_unaligned_bytes(4)?;
                 let val = f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                Ok(serde_json::Number::from_f64(val as f64)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
+                sink.f32(val)
             }
             TypeInfo::Real64 => {
                 let bytes = self.buffer.read_unaligned_bytes(8)?;
                 let val = f64::from_be_bytes([
                     bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                 ]);
-                Ok(serde_json::Number::from_f64(val)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
+                sink.f64(val)
             }
             TypeInfo::Blob { min, bits } => {
                 let len = self.read_int(min, bits)? as usize;
                 let bytes = self.buffer.read_aligned_bytes(len)?;
-                Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+                sink.bytes_lossy(bytes)
             }
             TypeInfo::BitArray { min, bits } => {
                 let len = self.read_int(min, bits)?;
                 let bits_val = self.buffer.read_bits(len as u8)?;
-                Ok(Value::Array(vec![
-                    int_to_json(len),
-                    Value::from(bits_val),
-                ]))
+                let mut arr = sink.new_array(2)?;
+                let len_val = sink.int(len)?;
+                let bits_val_js = sink.int(bits_val as i128)?;
+                sink.array_set(&mut arr, 0, len_val)?;
+                sink.array_set(&mut arr, 1, bits_val_js)?;
+                sink.finish_array(arr)
             }
             TypeInfo::Array { min, bits, type_id } => {
                 let len = self.read_int(min, bits)? as usize;
-                let mut arr = Vec::with_capacity(len);
-                for _ in 0..len {
-                    arr.push(self.instance(type_id)?);
+                let mut arr = sink.new_array(len)?;
+                for idx in 0..len {
+                    let item = self.instance(type_id, sink)?;
+                    sink.array_set(&mut arr, idx, item)?;
                 }
-                Ok(Value::Array(arr))
+                sink.finish_array(arr)
             }
             TypeInfo::Optional { type_id } => {
                 let exists = self.read_int(0, 1)? != 0;
                 if exists {
-                    self.instance(type_id)
+                    self.instance(type_id, sink)
                 } else {
-                    Ok(Value::Null)
+                    sink.null()
                 }
             }
-            TypeInfo::Struct { fields } => self.decode_struct(fields),
-            TypeInfo::Choice { min, bits, fields } => self.decode_choice(min, bits, fields),
+            TypeInfo::Struct { fields } => self.decode_struct(fields, sink),
+            TypeInfo::Choice { min, bits, fields } => self.decode_choice(min, bits, fields, sink),
         }
     }
 
+    #[inline]
     fn byte_align(&mut self) {
         self.buffer.byte_align();
     }
 
+    #[inline]
     fn done(&self) -> bool {
         self.buffer.done()
     }
 
+    #[inline]
     fn used_bits(&self) -> usize {
         self.buffer.used_bits()
     }
 
     fn debug_state(&self) -> String {
         self.buffer.debug_state()
+    }
+
+    #[inline]
+    fn read_varuint32(&mut self, type_id: usize) -> Result<u64> {
+        let info = *self
+            .typeinfos
+            .get(type_id)
+            .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+        if let TypeInfo::Choice { min, bits, fields } = info {
+            let tag = self.read_int(min, bits)?;
+            let field = fields
+                .get(tag as usize)
+                .filter(|f| f.tag as i128 == tag)
+                .or_else(|| fields.iter().find(|f| f.tag as i128 == tag))
+                .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+            <BitPackedDecoder<'a> as Decoder<S>>::read_uint(self, field.type_id)
+        } else {
+            Err(Error::Corrupted("expected Choice for svaruint32".to_string()))
+        }
+    }
+
+    #[inline]
+    fn read_uint(&mut self, type_id: usize) -> Result<u64> {
+        let info = *self
+            .typeinfos
+            .get(type_id)
+            .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+        if let TypeInfo::Int { min, bits } = info {
+            Ok(self.read_int(min, bits)? as u64)
+        } else {
+            Err(Error::Corrupted("expected Int".to_string()))
+        }
     }
 }
 
@@ -292,6 +507,7 @@ impl<'a> VersionDecoder<'a> {
         }
     }
 
+    #[inline]
     fn expect_skip(&mut self, expected: u8) -> Result<()> {
         let r = self.buffer.read_bits(8)? as u8;
         if r != expected {
@@ -300,6 +516,7 @@ impl<'a> VersionDecoder<'a> {
         Ok(())
     }
 
+    #[inline]
     fn vint(&mut self) -> Result<i128> {
         let mut b = self.buffer.read_bits(8)? as u8;
         let negative = (b & 1) != 0;
@@ -367,53 +584,60 @@ impl<'a> VersionDecoder<'a> {
         Ok(())
     }
 
-    fn decode_struct(&mut self, fields: &[StructField]) -> Result<Value> {
+    fn decode_struct<S: ValueSink>(
+        &mut self,
+        fields: &[StructField],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         self.expect_skip(5)?;
-        let mut map = Map::new();
         let len = self.vint()? as usize;
+        let mut obj = sink.new_object(len)?;
 
         for _ in 0..len {
             let tag = self.vint()? as i64;
             if let Some(field) = fields.iter().find(|f| f.tag == tag) {
+                let val = self.instance(field.type_id, sink)?;
                 if field.name == "__parent" {
-                    let parent = self.instance(field.type_id)?;
-                    if let Value::Object(parent_map) = parent {
-                        for (k, v) in parent_map {
-                            map.insert(k, v);
-                        }
-                    } else if fields.is_empty() {
-                        return Ok(parent);
-                    } else {
-                        map.insert(field.name.to_string(), parent);
+                    if !sink.object_extend(&mut obj, val)? && fields.is_empty() {
+                        return sink.finish_object(obj);
                     }
                 } else {
-                    let val = self.instance(field.type_id)?;
-                    map.insert(field.name.to_string(), val);
+                    sink.object_insert(&mut obj, field.name, val)?;
                 }
             } else {
                 self.skip_instance()?;
             }
         }
 
-        Ok(Value::Object(map))
+        sink.finish_object(obj)
     }
 
-    fn decode_choice(&mut self, fields: &[ChoiceField]) -> Result<Value> {
+    fn decode_choice<S: ValueSink>(
+        &mut self,
+        fields: &[ChoiceField],
+        sink: &mut S,
+    ) -> Result<S::Value> {
         self.expect_skip(3)?;
         let tag = self.vint()?;
-        if let Some(field) = fields.iter().find(|f| f.tag as i128 == tag) {
-            let mut map = Map::new();
-            map.insert(field.name.to_string(), self.instance(field.type_id)?);
-            Ok(Value::Object(map))
+        if let Some(field) = fields
+            .get(tag as usize)
+            .filter(|f| f.tag as i128 == tag)
+            .or_else(|| fields.iter().find(|f| f.tag as i128 == tag))
+        {
+            let mut obj = sink.new_object(1)?;
+            let val = self.instance(field.type_id, sink)?;
+            sink.object_insert(&mut obj, field.name, val)?;
+            sink.finish_object(obj)
         } else {
             self.skip_instance()?;
-            Ok(Value::Object(Map::new()))
+            let obj = sink.new_object(0)?;
+            sink.finish_object(obj)
         }
     }
 }
 
-impl<'a> Decoder for VersionDecoder<'a> {
-    fn instance(&mut self, type_id: usize) -> Result<Value> {
+impl<'a, S: ValueSink> Decoder<S> for VersionDecoder<'a> {
+    fn instance(&mut self, type_id: usize, sink: &mut S) -> Result<S::Value> {
         let info = *self
             .typeinfos
             .get(type_id)
@@ -422,25 +646,23 @@ impl<'a> Decoder for VersionDecoder<'a> {
         match info {
             TypeInfo::Int { .. } => {
                 self.expect_skip(9)?;
-                Ok(int_to_json(self.vint()?))
+                sink.int(self.vint()?)
             }
             TypeInfo::Bool => {
                 self.expect_skip(6)?;
-                Ok(Value::Bool(self.buffer.read_bits(8)? != 0))
+                sink.bool(self.buffer.read_bits(8)? != 0)
             }
-            TypeInfo::Null => Ok(Value::Null),
+            TypeInfo::Null => sink.null(),
             TypeInfo::Fourcc => {
                 self.expect_skip(7)?;
                 let bytes = self.buffer.read_aligned_bytes(4)?;
-                Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+                sink.bytes_lossy(bytes)
             }
             TypeInfo::Real32 => {
                 self.expect_skip(7)?;
                 let bytes = self.buffer.read_aligned_bytes(4)?;
                 let val = f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                Ok(serde_json::Number::from_f64(val as f64)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
+                sink.f32(val)
             }
             TypeInfo::Real64 => {
                 self.expect_skip(8)?;
@@ -448,56 +670,60 @@ impl<'a> Decoder for VersionDecoder<'a> {
                 let val = f64::from_be_bytes([
                     bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                 ]);
-                Ok(serde_json::Number::from_f64(val)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
+                sink.f64(val)
             }
             TypeInfo::Blob { .. } => {
                 self.expect_skip(2)?;
                 let len = self.vint()? as usize;
                 let bytes = self.buffer.read_aligned_bytes(len)?;
-                Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+                sink.bytes_lossy(bytes)
             }
             TypeInfo::BitArray { .. } => {
                 self.expect_skip(1)?;
                 let len = self.vint()?;
                 let bytes = self.buffer.read_aligned_bytes(((len + 7) / 8) as usize)?;
-                Ok(Value::Array(vec![
-                    int_to_json(len),
-                    Value::String(String::from_utf8_lossy(bytes).into_owned()),
-                ]))
+                let mut arr = sink.new_array(2)?;
+                let len_val = sink.int(len)?;
+                let bytes_val = sink.bytes_lossy(bytes)?;
+                sink.array_set(&mut arr, 0, len_val)?;
+                sink.array_set(&mut arr, 1, bytes_val)?;
+                sink.finish_array(arr)
             }
             TypeInfo::Array { type_id, .. } => {
                 self.expect_skip(0)?;
                 let len = self.vint()? as usize;
-                let mut arr = Vec::with_capacity(len);
-                for _ in 0..len {
-                    arr.push(self.instance(type_id)?);
+                let mut arr = sink.new_array(len)?;
+                for idx in 0..len {
+                    let item = self.instance(type_id, sink)?;
+                    sink.array_set(&mut arr, idx, item)?;
                 }
-                Ok(Value::Array(arr))
+                sink.finish_array(arr)
             }
             TypeInfo::Optional { type_id } => {
                 self.expect_skip(4)?;
                 let exists = self.buffer.read_bits(8)? != 0;
                 if exists {
-                    self.instance(type_id)
+                    self.instance(type_id, sink)
                 } else {
-                    Ok(Value::Null)
+                    sink.null()
                 }
             }
-            TypeInfo::Struct { fields } => self.decode_struct(fields),
-            TypeInfo::Choice { fields, .. } => self.decode_choice(fields),
+            TypeInfo::Struct { fields } => self.decode_struct(fields, sink),
+            TypeInfo::Choice { fields, .. } => self.decode_choice(fields, sink),
         }
     }
 
+    #[inline]
     fn byte_align(&mut self) {
         self.buffer.byte_align();
     }
 
+    #[inline]
     fn done(&self) -> bool {
         self.buffer.done()
     }
 
+    #[inline]
     fn used_bits(&self) -> usize {
         self.buffer.used_bits()
     }
@@ -505,8 +731,35 @@ impl<'a> Decoder for VersionDecoder<'a> {
     fn debug_state(&self) -> String {
         self.buffer.debug_state()
     }
+
+    #[inline]
+    fn read_varuint32(&mut self, type_id: usize) -> Result<u64> {
+        let info = *self
+            .typeinfos
+            .get(type_id)
+            .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+        if let TypeInfo::Choice { fields, .. } = info {
+            self.expect_skip(3)?;
+            let tag = self.vint()?;
+            let field = fields
+                .get(tag as usize)
+                .filter(|f| f.tag as i128 == tag)
+                .or_else(|| fields.iter().find(|f| f.tag as i128 == tag))
+                .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+            <VersionDecoder<'a> as Decoder<S>>::read_uint(self, field.type_id)
+        } else {
+            Err(Error::Corrupted("expected Choice for svaruint32".to_string()))
+        }
+    }
+
+    #[inline]
+    fn read_uint(&mut self, _type_id: usize) -> Result<u64> {
+        self.expect_skip(9)?;
+        Ok(self.vint()? as u64)
+    }
 }
 
+#[inline]
 fn int_to_json(val: i128) -> Value {
     if val >= 0 {
         if let Ok(u) = u64::try_from(val) {
@@ -559,9 +812,10 @@ mod tests {
         // struct(5), len=2 (vint=4), tag=0 (vint=0), int(9), val=42 (vint=84), tag=1 (vint=2), bool(6), true(1)
         let bytes = [5, 4, 0, 9, 84, 2, 6, 1];
         let mut dec = VersionDecoder::new(&bytes, TYPEINFOS);
-        let val = dec.instance(2).unwrap();
+        let mut sink = JsonSink;
+        let val = dec.instance(2, &mut sink).unwrap();
         assert_eq!(val["a"], 42);
         assert_eq!(val["b"], true);
-        assert!(dec.done());
+        assert!(<VersionDecoder<'_> as Decoder<JsonSink>>::done(&dec));
     }
 }

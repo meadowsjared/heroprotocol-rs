@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::decoders::{JsonSink, ValueSink};
 use crate::error::{Error, Result};
 use crate::mpq::MpqArchive;
 use crate::protocol::Protocol;
@@ -90,37 +91,44 @@ impl ReplayArchive {
     /// `replay.game.events`, `replay.message.events`, `replay.tracker.events`,
     /// or `replay.attributes.events`).
     pub fn get(&self, part: &str) -> Result<Value> {
+        self.get_with(part, &mut JsonSink)
+    }
+
+    /// Decode a supported replay section directly into a custom [`ValueSink`].
+    pub fn get_with<S: ValueSink>(&self, part: &str, sink: &mut S) -> Result<S::Value> {
         match part {
-            HEADER => Ok(self.header.clone()),
+            HEADER => {
+                let user_data = self.mpq.user_data_content().ok_or_else(|| {
+                    Error::InvalidMpqHeader("missing MPQ user data header".to_string())
+                })?;
+                self.protocol.decode_replay_header_with(user_data, sink)
+            }
             DETAILS => {
                 let bytes = self.mpq.read_file(DETAILS)?;
-                self.protocol.decode_replay_details(&bytes)
+                self.protocol.decode_replay_details_with(&bytes, sink)
             }
             INITDATA => {
                 let bytes = self.mpq.read_file(INITDATA)?;
-                self.protocol.decode_replay_initdata(&bytes)
+                self.protocol.decode_replay_initdata_with(&bytes, sink)
             }
             GAME_EVENTS => {
                 let bytes = self.mpq.read_file(GAME_EVENTS)?;
-                Ok(Value::Array(
-                    self.protocol.decode_replay_game_events(&bytes)?,
-                ))
+                self.protocol.decode_replay_game_events_with(&bytes, sink)
             }
             MESSAGE_EVENTS => {
                 let bytes = self.mpq.read_file(MESSAGE_EVENTS)?;
-                Ok(Value::Array(
-                    self.protocol.decode_replay_message_events(&bytes)?,
-                ))
+                self.protocol
+                    .decode_replay_message_events_with(&bytes, sink)
             }
             TRACKER_EVENTS => {
                 let bytes = self.mpq.read_file(TRACKER_EVENTS)?;
-                Ok(Value::Array(
-                    self.protocol.decode_replay_tracker_events(&bytes)?,
-                ))
+                self.protocol
+                    .decode_replay_tracker_events_with(&bytes, sink)
             }
             ATTRIBUTES_EVENTS => {
                 let bytes = self.mpq.read_file(ATTRIBUTES_EVENTS)?;
-                self.protocol.decode_replay_attributes_events(&bytes)
+                self.protocol
+                    .decode_replay_attributes_events_with(&bytes, sink)
             }
             other => Err(Error::FileNotFound(other.to_string())),
         }

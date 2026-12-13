@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+pub use decoders::ValueSink;
 pub use error::{Error, Result};
 pub use mpq::MpqArchive;
 pub use protocol::{unit_tag, unit_tag_index, unit_tag_recycle, EventType, Protocol};
