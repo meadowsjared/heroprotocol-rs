@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use clap::Parser;
+use rayon::prelude::*;
 use serde_json::{Map, Value};
 
 use heroprotocol::{
@@ -152,7 +153,7 @@ fn main() {
         process::exit(1);
     }
 
-    for replay_path in &replays {
+    replays.par_iter().for_each(|replay_path| {
         let stem = replay_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -160,14 +161,14 @@ fn main() {
         let target_dir = out_dir.join(stem);
         if let Err(e) = fs::create_dir_all(&target_dir) {
             eprintln!("Failed to create {}: {e}", target_dir.display());
-            continue;
+            return;
         }
 
         let archive = match ReplayArchive::open(replay_path) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("Failed to open {}: {e}", replay_path.display());
-                continue;
+                return;
             }
         };
 
@@ -195,5 +196,5 @@ fn main() {
                 }
             }
         }
-    }
+    });
 }

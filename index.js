@@ -35,10 +35,10 @@ function openCached(file) {
   return archive;
 }
 
-function get(part, file) {
+function get(part, file, options) {
   const archive = typeof file === "string" ? openCached(file) : file;
   if (PARSED_PARTS.has(part)) {
-    return archive.get(part);
+    return archive.get(part, options);
   }
   try {
     return archive.readRaw(part);

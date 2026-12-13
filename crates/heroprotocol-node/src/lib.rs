@@ -13,8 +13,8 @@ use napi::{Env, JsUnknown, NapiValue};
 use napi_derive::napi;
 
 use heroprotocol::{
-    Error as HeroError, ReplayArchive as RustReplayArchive, Result as HeroResult, ValueSink,
-    ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER, INITDATA, MESSAGE_EVENTS,
+    Error as HeroError, EventFilter, ReplayArchive as RustReplayArchive, Result as HeroResult,
+    ValueSink, ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER, INITDATA, MESSAGE_EVENTS,
     TRACKER_EVENTS,
 };
 
@@ -283,6 +283,33 @@ impl ValueSink for NapiSink {
     }
 }
 
+#[napi(object)]
+pub struct GetOptions {
+    pub events: Option<Vec<String>>,
+    pub event_ids: Option<Vec<u32>>,
+}
+
+fn build_filter<'a>(
+    options: &'a Option<GetOptions>,
+    name_refs: &'a mut Vec<&'a str>,
+    id_vals: &'a mut Vec<u64>,
+) -> Option<EventFilter<'a>> {
+    let opts = options.as_ref()?;
+    if opts.events.is_none() && opts.event_ids.is_none() {
+        return None;
+    }
+    if let Some(ref events) = opts.events {
+        name_refs.extend(events.iter().map(|s| s.as_str()));
+    }
+    if let Some(ref ids) = opts.event_ids {
+        id_vals.extend(ids.iter().map(|&id| id as u64));
+    }
+    Some(EventFilter {
+        names: (!name_refs.is_empty()).then_some(name_refs.as_slice()),
+        ids: (!id_vals.is_empty()).then_some(id_vals.as_slice()),
+    })
+}
+
 /// An opened `.StormReplay` archive bound to its matching protocol version.
 #[napi]
 pub struct ReplayArchive {
@@ -316,18 +343,21 @@ impl ReplayArchive {
     /// Return the decoded replay header.
     #[napi]
     pub fn header(&self, env: Env) -> Result<JsUnknown> {
-        self.get(env, HEADER.to_string())
+        self.get(env, HEADER.to_string(), None)
     }
 
     /// Decode a supported replay section (`header`, `replay.details`, `replay.initdata`,
     /// `replay.game.events`, `replay.message.events`, `replay.tracker.events`,
-    /// or `replay.attributes.events`).
+    /// or `replay.attributes.events`), with optional event filtering.
     #[napi]
-    pub fn get(&self, env: Env, part: String) -> Result<JsUnknown> {
+    pub fn get(&self, env: Env, part: String, options: Option<GetOptions>) -> Result<JsUnknown> {
         let mut sink = NapiSink::new(&env).map_err(|e| Error::from_reason(e.to_string()))?;
+        let mut name_refs = Vec::new();
+        let mut id_vals = Vec::new();
+        let filter = build_filter(&options, &mut name_refs, &mut id_vals);
         let val = self
             .inner
-            .get_with(&part, &mut sink)
+            .get_filtered_with(&part, filter.as_ref(), &mut sink)
             .map_err(|e| Error::from_reason(e.to_string()))?;
         NapiSink::into_js_unknown(&env, val)
     }
@@ -351,12 +381,20 @@ pub fn open(path: String) -> Result<ReplayArchive> {
 
 /// Open a `.StormReplay` file and decode a single section.
 #[napi]
-pub fn get(env: Env, part: String, path: String) -> Result<JsUnknown> {
+pub fn get(
+    env: Env,
+    part: String,
+    path: String,
+    options: Option<GetOptions>,
+) -> Result<JsUnknown> {
     let archive =
         RustReplayArchive::open(&path).map_err(|e| Error::from_reason(e.to_string()))?;
     let mut sink = NapiSink::new(&env).map_err(|e| Error::from_reason(e.to_string()))?;
+    let mut name_refs = Vec::new();
+    let mut id_vals = Vec::new();
+    let filter = build_filter(&options, &mut name_refs, &mut id_vals);
     let val = archive
-        .get_with(&part, &mut sink)
+        .get_filtered_with(&part, filter.as_ref(), &mut sink)
         .map_err(|e| Error::from_reason(e.to_string()))?;
     NapiSink::into_js_unknown(&env, val)
 }

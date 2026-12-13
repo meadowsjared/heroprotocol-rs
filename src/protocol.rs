@@ -3,9 +3,17 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::decoders::{
-    BitPackedBuffer, BitPackedDecoder, Decoder, JsonSink, TypeInfo, ValueSink, VersionDecoder,
+    BitPackedBuffer, BitPackedDecoder, Decoder, JsonSink, NullSink, TypeInfo, ValueSink,
+    VersionDecoder,
 };
 use crate::error::{Error, Result};
+
+/// Optional filter for event streams (`replay.game.events`, `replay.message.events`, `replay.tracker.events`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EventFilter<'a> {
+    pub names: Option<&'a [&'a str]>,
+    pub ids: Option<&'a [u64]>,
+}
 
 /// Mapping from a protocol event ID to its `typeinfos` index and event name.
 #[derive(Debug, Clone, Copy)]
@@ -92,12 +100,25 @@ impl Protocol {
         contents: &[u8],
         sink: &mut S,
     ) -> Result<S::Value> {
+        self.decode_replay_game_events_filtered_with(contents, None, sink)
+    }
+
+    pub fn decode_replay_game_events_filtered_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        filter: Option<&EventFilter<'_>>,
+        sink: &mut S,
+    ) -> Result<S::Value>
+    where
+        for<'a> BitPackedDecoder<'a>: Decoder<S>,
+    {
         let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
         self.decode_event_stream_sink(
             &mut decoder,
             self.game_eventid_typeid,
             self.game_event_types,
             true,
+            filter,
             sink,
         )
     }
@@ -119,12 +140,25 @@ impl Protocol {
         contents: &[u8],
         sink: &mut S,
     ) -> Result<S::Value> {
+        self.decode_replay_message_events_filtered_with(contents, None, sink)
+    }
+
+    pub fn decode_replay_message_events_filtered_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        filter: Option<&EventFilter<'_>>,
+        sink: &mut S,
+    ) -> Result<S::Value>
+    where
+        for<'a> BitPackedDecoder<'a>: Decoder<S>,
+    {
         let mut decoder = BitPackedDecoder::new(contents, self.typeinfos);
         self.decode_event_stream_sink(
             &mut decoder,
             self.message_eventid_typeid,
             self.message_event_types,
             true,
+            filter,
             sink,
         )
     }
@@ -146,12 +180,25 @@ impl Protocol {
         contents: &[u8],
         sink: &mut S,
     ) -> Result<S::Value> {
+        self.decode_replay_tracker_events_filtered_with(contents, None, sink)
+    }
+
+    pub fn decode_replay_tracker_events_filtered_with<S: ValueSink>(
+        &self,
+        contents: &[u8],
+        filter: Option<&EventFilter<'_>>,
+        sink: &mut S,
+    ) -> Result<S::Value>
+    where
+        for<'a> VersionDecoder<'a>: Decoder<S>,
+    {
         let mut decoder = VersionDecoder::new(contents, self.typeinfos);
         self.decode_event_stream_sink(
             &mut decoder,
             self.tracker_eventid_typeid,
             self.tracker_event_types,
             false,
+            filter,
             sink,
         )
     }
@@ -235,7 +282,7 @@ impl Protocol {
         sink.finish_object(attributes)
     }
 
-    fn decode_event_stream_vec<S: ValueSink, D: Decoder<S>>(
+    fn decode_event_stream_vec<S: ValueSink, D: Decoder<S> + Decoder<NullSink>>(
         &self,
         decoder: &mut D,
         eventid_typeid: usize,
@@ -249,6 +296,7 @@ impl Protocol {
             eventid_typeid,
             event_types,
             decode_user_id,
+            None,
             sink,
             |ev| {
                 events.push(ev);
@@ -258,20 +306,27 @@ impl Protocol {
         Ok(events)
     }
 
-    fn decode_event_stream_sink<S: ValueSink, D: Decoder<S>>(
+    fn decode_event_stream_sink<S: ValueSink, D: Decoder<S> + Decoder<NullSink>>(
         &self,
         decoder: &mut D,
         eventid_typeid: usize,
         event_types: &[EventType],
         decode_user_id: bool,
+        filter: Option<&EventFilter<'_>>,
         sink: &mut S,
     ) -> Result<S::Value> {
-        let events = self.decode_event_stream_vec(
+        let mut events = Vec::new();
+        self.decode_event_stream_each(
             decoder,
             eventid_typeid,
             event_types,
             decode_user_id,
+            filter,
             sink,
+            |ev| {
+                events.push(ev);
+                Ok(())
+            },
         )?;
         let mut arr = sink.new_array(events.len())?;
         for (idx, ev) in events.into_iter().enumerate() {
@@ -280,30 +335,56 @@ impl Protocol {
         sink.finish_array(arr)
     }
 
-    fn decode_event_stream_each<S: ValueSink, D: Decoder<S>>(
+    #[allow(clippy::too_many_arguments)]
+    fn decode_event_stream_each<S: ValueSink, D: Decoder<S> + Decoder<NullSink>>(
         &self,
         decoder: &mut D,
         eventid_typeid: usize,
         event_types: &[EventType],
         decode_user_id: bool,
+        filter: Option<&EventFilter<'_>>,
         sink: &mut S,
         mut on_event: impl FnMut(S::Value) -> Result<()>,
     ) -> Result<()> {
         let mut gameloop: u64 = 0;
+        let allowed_mask: Option<Vec<bool>> = filter.map(|f| {
+            let max_id = event_types.iter().map(|e| e.id).max().unwrap_or(0) as usize;
+            let mut mask = vec![false; max_id + 1];
+            for et in event_types {
+                let by_name = f.names.is_some_and(|names| names.contains(&et.name));
+                let by_id = f.ids.is_some_and(|ids| ids.contains(&et.id));
+                if by_name || by_id {
+                    mask[et.id as usize] = true;
+                }
+            }
+            mask
+        });
 
-        while !decoder.done() {
-            let start_bits = decoder.used_bits();
+        while !<D as Decoder<S>>::done(decoder) {
+            let start_bits = <D as Decoder<S>>::used_bits(decoder);
 
-            let delta = decoder.read_varuint32(self.svaruint32_typeid)?;
+            let delta = <D as Decoder<S>>::read_varuint32(decoder, self.svaruint32_typeid)?;
             gameloop += delta;
 
-            let userid = if decode_user_id {
-                Some(decoder.instance(self.replay_userid_typeid, sink)?)
+            let mut skip_uid = false;
+            let userid_start_only = if decode_user_id && allowed_mask.is_some() {
+                skip_uid = true;
+                None
+            } else if decode_user_id {
+                Some(<D as Decoder<S>>::instance(decoder, self.replay_userid_typeid, sink)?)
             } else {
                 None
             };
 
-            let eventid = decoder.read_uint(eventid_typeid)?;
+            // If we deferred userid decoding because a filter is active, decode userid into NullSink
+            // only if we end up skipping, or capture the userid integer directly.
+            let userid_int = if skip_uid {
+                Some(<D as Decoder<S>>::read_userid(decoder, self.replay_userid_typeid)?)
+            } else {
+                None
+            };
+
+            let eventid = <D as Decoder<S>>::read_uint(decoder, eventid_typeid)?;
 
             let event_type = event_types
                 .get(eventid as usize)
@@ -312,16 +393,34 @@ impl Protocol {
                 .ok_or_else(|| {
                     Error::Corrupted(format!(
                         "eventid({eventid}) at {}",
-                        decoder.debug_state()
+                        <D as Decoder<S>>::debug_state(decoder)
                     ))
                 })?;
 
-            let mut event = decoder.instance(event_type.type_id, sink)?;
-            decoder.byte_align();
-            let bits = (decoder.used_bits() - start_bits) as u64;
+            let keep = allowed_mask
+                .as_ref()
+                .is_none_or(|mask| mask.get(eventid as usize).copied().unwrap_or(false));
 
-            sink.append_event_meta(&mut event, event_type.name, eventid, gameloop, userid, bits)?;
-            on_event(event)?;
+            if keep {
+                let userid = if let Some(uid) = userid_int {
+                    let mut uid_obj = sink.new_object(1)?;
+                    let uid_val = sink.int(uid as i128)?;
+                    sink.object_insert(&mut uid_obj, "m_userId", uid_val)?;
+                    Some(sink.finish_object(uid_obj)?)
+                } else {
+                    userid_start_only
+                };
+
+                let mut event = <D as Decoder<S>>::instance(decoder, event_type.type_id, sink)?;
+                <D as Decoder<S>>::byte_align(decoder);
+                let bits = (<D as Decoder<S>>::used_bits(decoder) - start_bits) as u64;
+
+                sink.append_event_meta(&mut event, event_type.name, eventid, gameloop, userid, bits)?;
+                on_event(event)?;
+            } else {
+                <D as Decoder<NullSink>>::instance(decoder, event_type.type_id, &mut NullSink)?;
+                <D as Decoder<NullSink>>::byte_align(decoder);
+            }
         }
 
         Ok(())

@@ -72,6 +72,104 @@ pub trait ValueSink {
     ) -> Result<()>;
 }
 
+/// Zero-allocation [`ValueSink`] used to advance past skipped events in a stream.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullSink;
+
+impl ValueSink for NullSink {
+    type Value = ();
+    type Array = ();
+    type Object = ();
+
+    #[inline(always)]
+    fn null(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn bool(&mut self, _v: bool) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn int(&mut self, _v: i128) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn f32(&mut self, _v: f32) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn f64(&mut self, _v: f64) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn str(&mut self, _s: &str) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn bytes_lossy(&mut self, _b: &[u8]) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn new_array(&mut self, _len: usize) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn array_set(&mut self, _arr: &mut (), _idx: usize, _val: ()) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn finish_array(&mut self, _arr: ()) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn new_object(&mut self, _capacity: usize) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn object_insert(&mut self, _obj: &mut (), _key: &'static str, _val: ()) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn object_insert_dynamic(&mut self, _obj: &mut (), _key: &str, _val: ()) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn object_extend(&mut self, _obj: &mut (), _parent: ()) -> Result<bool> {
+        Ok(true)
+    }
+
+    #[inline(always)]
+    fn finish_object(&mut self, _obj: ()) -> Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn append_event_meta(
+        &mut self,
+        _event: &mut (),
+        _name: &'static str,
+        _event_id: u64,
+        _gameloop: u64,
+        _userid: Option<()>,
+        _bits: u64,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Default [`ValueSink`] producing [`serde_json::Value`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct JsonSink;
@@ -213,17 +311,17 @@ impl<'a> BitPackedBuffer<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn done(&self) -> bool {
         self.nextbits == 0 && self.used >= self.data.len()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn used_bits(&self) -> usize {
         self.used * 8 - self.nextbits as usize
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn byte_align(&mut self) {
         self.nextbits = 0;
     }
@@ -254,7 +352,7 @@ impl<'a> BitPackedBuffer<'a> {
         Ok(slice)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn read_bits(&mut self, bits: u8) -> Result<i64> {
         if bits > 0 && bits <= self.nextbits {
             let mask = ((1u16 << bits) - 1) as u8;
@@ -316,6 +414,8 @@ pub trait Decoder<S: ValueSink = JsonSink> {
     fn read_varuint32(&mut self, type_id: usize) -> Result<u64>;
     /// Decode an integer type directly as `u64` without allocating a `Value`.
     fn read_uint(&mut self, type_id: usize) -> Result<u64>;
+    /// Decode `NNet.Replay.SGameUserId` (`{ m_userId }`) directly as `u64` without allocating.
+    fn read_userid(&mut self, type_id: usize) -> Result<u64>;
 }
 
 /// Decoder for bit-packed streams (`replay.initdata`, `replay.game.events`, `replay.message.events`).
@@ -490,6 +590,20 @@ impl<'a, S: ValueSink> Decoder<S> for BitPackedDecoder<'a> {
         } else {
             Err(Error::Corrupted("expected Int".to_string()))
         }
+    }
+
+    #[inline]
+    fn read_userid(&mut self, type_id: usize) -> Result<u64> {
+        let info = *self
+            .typeinfos
+            .get(type_id)
+            .ok_or_else(|| Error::Corrupted(self.buffer.debug_state()))?;
+        if let TypeInfo::Struct { fields } = info
+            && let Some(field) = fields.first()
+        {
+            return <BitPackedDecoder<'a> as Decoder<S>>::read_uint(self, field.type_id);
+        }
+        Err(Error::Corrupted("expected SGameUserId struct".to_string()))
     }
 }
 
@@ -756,6 +870,19 @@ impl<'a, S: ValueSink> Decoder<S> for VersionDecoder<'a> {
     fn read_uint(&mut self, _type_id: usize) -> Result<u64> {
         self.expect_skip(9)?;
         Ok(self.vint()? as u64)
+    }
+
+    #[inline]
+    fn read_userid(&mut self, _type_id: usize) -> Result<u64> {
+        self.expect_skip(5)?;
+        let len = self.vint()?;
+        if len >= 1 {
+            let _tag = self.vint()?;
+            self.expect_skip(9)?;
+            Ok(self.vint()? as u64)
+        } else {
+            Err(Error::Corrupted("expected SGameUserId struct".to_string()))
+        }
     }
 }
 

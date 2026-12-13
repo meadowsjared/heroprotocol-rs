@@ -2,10 +2,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::decoders::{JsonSink, ValueSink};
+use crate::decoders::{BitPackedDecoder, Decoder, JsonSink, ValueSink, VersionDecoder};
 use crate::error::{Error, Result};
 use crate::mpq::MpqArchive;
-use crate::protocol::Protocol;
+use crate::protocol::{EventFilter, Protocol};
 use crate::protocols::{default_protocol, get_protocol};
 
 pub const HEADER: &str = "header";
@@ -95,7 +95,30 @@ impl ReplayArchive {
     }
 
     /// Decode a supported replay section directly into a custom [`ValueSink`].
-    pub fn get_with<S: ValueSink>(&self, part: &str, sink: &mut S) -> Result<S::Value> {
+    pub fn get_with<S: ValueSink>(&self, part: &str, sink: &mut S) -> Result<S::Value>
+    where
+        for<'a> BitPackedDecoder<'a>: Decoder<S>,
+        for<'a> VersionDecoder<'a>: Decoder<S>,
+    {
+        self.get_filtered_with(part, None, sink)
+    }
+
+    /// Decode a supported replay section with an optional [`EventFilter`].
+    pub fn get_filtered(&self, part: &str, filter: Option<&EventFilter<'_>>) -> Result<Value> {
+        self.get_filtered_with(part, filter, &mut JsonSink)
+    }
+
+    /// Decode a supported replay section directly into a custom [`ValueSink`] with an optional [`EventFilter`].
+    pub fn get_filtered_with<S: ValueSink>(
+        &self,
+        part: &str,
+        filter: Option<&EventFilter<'_>>,
+        sink: &mut S,
+    ) -> Result<S::Value>
+    where
+        for<'a> BitPackedDecoder<'a>: Decoder<S>,
+        for<'a> VersionDecoder<'a>: Decoder<S>,
+    {
         match part {
             HEADER => {
                 let user_data = self.mpq.user_data_content().ok_or_else(|| {
@@ -113,17 +136,18 @@ impl ReplayArchive {
             }
             GAME_EVENTS => {
                 let bytes = self.mpq.read_file(GAME_EVENTS)?;
-                self.protocol.decode_replay_game_events_with(&bytes, sink)
+                self.protocol
+                    .decode_replay_game_events_filtered_with(&bytes, filter, sink)
             }
             MESSAGE_EVENTS => {
                 let bytes = self.mpq.read_file(MESSAGE_EVENTS)?;
                 self.protocol
-                    .decode_replay_message_events_with(&bytes, sink)
+                    .decode_replay_message_events_filtered_with(&bytes, filter, sink)
             }
             TRACKER_EVENTS => {
                 let bytes = self.mpq.read_file(TRACKER_EVENTS)?;
                 self.protocol
-                    .decode_replay_tracker_events_with(&bytes, sink)
+                    .decode_replay_tracker_events_filtered_with(&bytes, filter, sink)
             }
             ATTRIBUTES_EVENTS => {
                 let bytes = self.mpq.read_file(ATTRIBUTES_EVENTS)?;

@@ -12,7 +12,7 @@ use serde_json::Value;
 pub use decoders::ValueSink;
 pub use error::{Error, Result};
 pub use mpq::MpqArchive;
-pub use protocol::{unit_tag, unit_tag_index, unit_tag_recycle, EventType, Protocol};
+pub use protocol::{unit_tag, unit_tag_index, unit_tag_recycle, EventFilter, EventType, Protocol};
 pub use protocols::{default_protocol, get_protocol};
 pub use replay::{
     ReplayArchive, ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER, INITDATA,

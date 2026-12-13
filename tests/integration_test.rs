@@ -1,7 +1,7 @@
 use md5::{Digest, Md5};
 
 use heroprotocol::{
-    ReplayArchive, ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER, INITDATA,
+    EventFilter, ReplayArchive, ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER, INITDATA,
     MESSAGE_EVENTS, TRACKER_EVENTS,
 };
 
@@ -91,4 +91,23 @@ fn test_replay_server_battlelobby() {
     let archive = ReplayArchive::open(REPLAY_PATH).unwrap();
     let bytes = archive.read_raw("replay.server.battlelobby").unwrap();
     assert_eq!(md5_hex(&bytes), "80ddc671b40d3208037ce3e77bf57d2a");
+}
+
+#[test]
+fn test_filtered_game_events() {
+    let archive = ReplayArchive::open(REPLAY_PATH).unwrap();
+    let all = archive.get(GAME_EVENTS).unwrap();
+    let all_arr = all.as_array().unwrap();
+    let expected_cmds: Vec<_> = all_arr
+        .iter()
+        .filter(|e| e["_eventid"] == 27)
+        .cloned()
+        .collect();
+
+    let filter = EventFilter {
+        names: None,
+        ids: Some(&[27]),
+    };
+    let filtered = archive.get_filtered(GAME_EVENTS, Some(&filter)).unwrap();
+    assert_eq!(filtered.as_array().unwrap(), expected_cmds.as_slice());
 }
