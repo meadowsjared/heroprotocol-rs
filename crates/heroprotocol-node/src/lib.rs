@@ -1,4 +1,5 @@
 use napi::bindgen_prelude::*;
+use napi::{Env, JsUnknown};
 use napi_derive::napi;
 use serde_json::Value;
 
@@ -6,6 +7,8 @@ use heroprotocol::{
     ReplayArchive as RustReplayArchive, ATTRIBUTES_EVENTS, DETAILS, FILES, GAME_EVENTS, HEADER,
     INITDATA, MESSAGE_EVENTS, TRACKER_EVENTS,
 };
+
+const JS_MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
 
 #[napi(js_name = "HEADER")]
 pub const NAPI_HEADER: &str = HEADER;
@@ -31,6 +34,46 @@ pub const NAPI_ATTRIBUTES_EVENTS: &str = ATTRIBUTES_EVENTS;
 #[napi]
 pub fn files() -> Vec<&'static str> {
     FILES.to_vec()
+}
+
+fn json_to_napi(env: &Env, val: &Value) -> Result<JsUnknown> {
+    match val {
+        Value::Null => env.get_null().map(|v| v.into_unknown()),
+        Value::Bool(b) => env.get_boolean(*b).map(|v| v.into_unknown()),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if (-JS_MAX_SAFE_INT..=JS_MAX_SAFE_INT).contains(&i) {
+                    return env.create_int64(i).map(|v| v.into_unknown());
+                }
+                return env.create_double(i as f64).map(|v| v.into_unknown());
+            }
+            if let Some(u) = n.as_u64() {
+                if u <= JS_MAX_SAFE_INT as u64 {
+                    return env.create_int64(u as i64).map(|v| v.into_unknown());
+                }
+                return env.create_double(u as f64).map(|v| v.into_unknown());
+            }
+            let f = n.as_f64().unwrap_or(0.0);
+            env.create_double(f).map(|v| v.into_unknown())
+        }
+        Value::String(s) => env.create_string(s).map(|v| v.into_unknown()),
+        Value::Array(arr) => {
+            let mut js_arr = env.create_array_with_length(arr.len())?;
+            for (idx, item) in arr.iter().enumerate() {
+                let js_item = json_to_napi(env, item)?;
+                js_arr.set_element(idx as u32, js_item)?;
+            }
+            Ok(js_arr.into_unknown())
+        }
+        Value::Object(map) => {
+            let mut obj = env.create_object()?;
+            for (k, v) in map {
+                let js_val = json_to_napi(env, v)?;
+                obj.set_named_property(k, js_val)?;
+            }
+            Ok(obj.into_unknown())
+        }
+    }
 }
 
 /// An opened `.StormReplay` archive bound to its matching protocol version.
@@ -65,18 +108,20 @@ impl ReplayArchive {
 
     /// Return the decoded replay header.
     #[napi]
-    pub fn header(&self) -> Value {
-        self.inner.header().clone()
+    pub fn header(&self, env: Env) -> Result<JsUnknown> {
+        json_to_napi(&env, self.inner.header())
     }
 
     /// Decode a supported replay section (`header`, `replay.details`, `replay.initdata`,
     /// `replay.game.events`, `replay.message.events`, `replay.tracker.events`,
     /// or `replay.attributes.events`).
     #[napi]
-    pub fn get(&self, part: String) -> Result<Value> {
-        self.inner
+    pub fn get(&self, env: Env, part: String) -> Result<JsUnknown> {
+        let val = self
+            .inner
             .get(&part)
-            .map_err(|e| Error::from_reason(e.to_string()))
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        json_to_napi(&env, &val)
     }
 
     /// Read raw, undecoded bytes for any file inside the MPQ archive.
@@ -98,6 +143,7 @@ pub fn open(path: String) -> Result<ReplayArchive> {
 
 /// Open a `.StormReplay` file and decode a single section.
 #[napi]
-pub fn get(part: String, path: String) -> Result<Value> {
-    heroprotocol::get(&part, &path).map_err(|e| Error::from_reason(e.to_string()))
+pub fn get(env: Env, part: String, path: String) -> Result<JsUnknown> {
+    let val = heroprotocol::get(&part, &path).map_err(|e| Error::from_reason(e.to_string()))?;
+    json_to_napi(&env, &val)
 }
