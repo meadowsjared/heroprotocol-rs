@@ -19,6 +19,36 @@ const FILES = [
   TRACKER_EVENTS,
   ATTRIBUTES_EVENTS,
 ];
+const PARSED_PARTS = new Set(FILES);
+
+let cachedPath = null;
+let cachedArchive = null;
+
+function openCached(file) {
+  const resolved = path.resolve(file);
+  if (cachedArchive && cachedPath === resolved) {
+    return cachedArchive;
+  }
+  const archive = native.open(resolved);
+  cachedPath = resolved;
+  cachedArchive = archive;
+  return archive;
+}
+
+function get(part, file) {
+  const archive = typeof file === "string" ? openCached(file) : file;
+  if (PARSED_PARTS.has(part)) {
+    return archive.get(part);
+  }
+  try {
+    return archive.readRaw(part);
+  } catch (err) {
+    if (err && typeof err.message === "string" && err.message.startsWith("file not found")) {
+      return undefined;
+    }
+    throw err;
+  }
+}
 
 module.exports = {
   HEADER,
@@ -31,5 +61,5 @@ module.exports = {
   FILES,
   ReplayArchive: native.ReplayArchive,
   open: native.open,
-  get: native.get,
+  get,
 };

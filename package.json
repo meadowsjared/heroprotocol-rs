@@ -1,6 +1,6 @@
 {
   "name": "@meadowsjared/heroprotocol",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Rust-powered Heroes of the Storm (.StormReplay) parser with Node.js native bindings.",
   "author": "Jared Meadows",
   "repository": {
