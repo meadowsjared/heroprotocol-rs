@@ -12,6 +12,7 @@ export const {
   ReplayArchive,
   open,
   get,
+  getMany,
 } = cjs;
 
 export default cjs;

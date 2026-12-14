@@ -12,6 +12,11 @@ export interface GetOptions {
   eventIds?: number[];
 }
 
+export interface PartRequest {
+  part: string;
+  options?: GetOptions;
+}
+
 export class ReplayArchive {
   private constructor();
   static open(path: string): ReplayArchive;
@@ -19,8 +24,10 @@ export class ReplayArchive {
   readonly baseBuild: number;
   header(): Record<string, unknown>;
   get(part: string, options?: GetOptions): unknown;
+  getMany(requests: PartRequest[]): Record<string, unknown>;
   readRaw(filename: string): Buffer;
 }
 
 export function open(path: string): ReplayArchive;
 export function get(part: string, path: string, options?: GetOptions): unknown;
+export function getMany(requests: PartRequest[], path: string): Record<string, unknown>;

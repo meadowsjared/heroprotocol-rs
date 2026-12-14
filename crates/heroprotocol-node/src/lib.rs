@@ -289,6 +289,12 @@ pub struct GetOptions {
     pub event_ids: Option<Vec<u32>>,
 }
 
+#[napi(object)]
+pub struct PartRequest {
+    pub part: String,
+    pub options: Option<GetOptions>,
+}
+
 fn build_filter<'a>(
     options: &'a Option<GetOptions>,
     name_refs: &'a mut Vec<&'a str>,
@@ -370,6 +376,48 @@ impl ReplayArchive {
             .read_raw(&filename)
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(Buffer::from(bytes))
+    }
+
+    /// Decode multiple replay sections (or read raw MPQ files) in a single N-API call.
+    #[napi]
+    pub fn get_many(&self, env: Env, requests: Vec<PartRequest>) -> Result<JsUnknown> {
+        let mut sink = NapiSink::new(&env).map_err(|e| Error::from_reason(e.to_string()))?;
+        let mut out = sink
+            .new_object(requests.len())
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+
+        for req in requests {
+            let is_parsed = FILES.contains(&req.part.as_str());
+            if is_parsed {
+                let mut name_refs = Vec::new();
+                let mut id_vals = Vec::new();
+                let filter = build_filter(&req.options, &mut name_refs, &mut id_vals);
+                let val = self
+                    .inner
+                    .get_filtered_with(&req.part, filter.as_ref(), &mut sink)
+                    .map_err(|e| Error::from_reason(e.to_string()))?;
+                sink.object_insert_dynamic(&mut out, &req.part, val)
+                    .map_err(|e| Error::from_reason(e.to_string()))?;
+            } else {
+                match self.inner.read_raw(&req.part) {
+                    Ok(bytes) => {
+                        let buf = Buffer::from(bytes);
+                        let js_buf = buf.into_napi_value(env.raw())?;
+                        let js_key = sink
+                            .create_str(&req.part)
+                            .map_err(|e| Error::from_reason(e.to_string()))?;
+                        unsafe {
+                            check_napi(napi_set_property(env.raw(), out, js_key, js_buf))
+                                .map_err(|e| Error::from_reason(e.to_string()))?;
+                        }
+                    }
+                    Err(err) if err.to_string().starts_with("file not found") => {}
+                    Err(err) => return Err(Error::from_reason(err.to_string())),
+                }
+            }
+        }
+
+        NapiSink::into_js_unknown(&env, out)
     }
 }
 

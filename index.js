@@ -50,6 +50,11 @@ function get(part, file, options) {
   }
 }
 
+function getMany(requests, file) {
+  const archive = typeof file === "string" ? openCached(file) : file;
+  return archive.getMany(requests);
+}
+
 module.exports = {
   HEADER,
   DETAILS,
@@ -62,4 +67,5 @@ module.exports = {
   ReplayArchive: native.ReplayArchive,
   open: native.open,
   get,
+  getMany,
 };
