@@ -402,7 +402,7 @@ impl ReplayArchive {
                 match self.inner.read_raw(&req.part) {
                     Ok(bytes) => {
                         let buf = Buffer::from(bytes);
-                        let js_buf = buf.into_napi_value(env.raw())?;
+                        let js_buf = unsafe { Buffer::to_napi_value(env.raw(), buf)? };
                         let js_key = sink
                             .create_str(&req.part)
                             .map_err(|e| Error::from_reason(e.to_string()))?;
