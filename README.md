@@ -1,6 +1,6 @@
-# heroprotocol
+# heroprotocol-rs
 
-Rust library and CLI tools to decode Heroes of the Storm replay files (`.StormReplay`).
+Rust-powered Heroes of the Storm (`.StormReplay`) parser with native Node.js (`napi-rs`) bindings, TypeScript definitions, and standalone CLI tools.
 
 ## Supported Replay Sections
 
@@ -12,20 +12,59 @@ Rust library and CLI tools to decode Heroes of the Storm replay files (`.StormRe
 - `replay.tracker.events`
 - `replay.attributes.events`
 
-Supports all 390 protocol builds from `29406` through `96477` (deduplicated into 32 protocol definitions in `src/protocols/`).
+Supports all 390 protocol builds from `29406` through `96477` (deduplicated into 32 protocol modules in `src/protocols/`).
 
-## Build & Test
+## Node.js / TypeScript Usage
+
+Currently ships a prebuilt native addon for **Linux x64** (or run `npm run build` with Rust installed on other platforms).
+
+```bash
+npm install heroprotocol-rs
+```
+
+### ESM / TypeScript
+
+```ts
+import { open, get, getMany, DETAILS, GAME_EVENTS, TRACKER_EVENTS } from "heroprotocol-rs";
+
+const archive = open("map.StormReplay");
+const details = archive.get(DETAILS);
+console.log("Map:", details.m_title);
+
+// Filter game events in Rust to skip allocating unused events
+const cmdEvents = archive.get(GAME_EVENTS, { eventIds: [27] });
+
+// Or decode multiple sections in a single N-API call
+const data = getMany(
+  [
+    { part: DETAILS },
+    { part: TRACKER_EVENTS },
+    { part: GAME_EVENTS, options: { events: ["NNet.Game.SCmdEvent"] } },
+    { part: "replay.server.battlelobby" },
+  ],
+  archive
+);
+```
+
+### CommonJS
+
+```js
+const heroprotocol = require("heroprotocol-rs");
+
+const details = heroprotocol.get(heroprotocol.DETAILS, "map.StormReplay");
+console.log("Map:", details.m_title);
+```
+
+## Rust Usage
+
+### Build & Test
 
 ```bash
 cargo build --release
-cargo test
+cargo test --workspace
 ```
 
-## Usage
-
-### As a library
-
-Add `heroprotocol` to your `Cargo.toml`, then open and decode a replay:
+### As a Rust library
 
 ```rust
 use heroprotocol::{ReplayArchive, DETAILS};

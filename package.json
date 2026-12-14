@@ -5,12 +5,18 @@
   "author": "Jared Meadows",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/meadowsjared/heroprotocol.git"
+    "url": "git+https://github.com/meadowsjared/heroprotocol-rs.git"
   },
-  "homepage": "https://github.com/meadowsjared/heroprotocol#readme",
+  "homepage": "https://github.com/meadowsjared/heroprotocol-rs#readme",
   "bugs": {
-    "url": "https://github.com/meadowsjared/heroprotocol/issues"
+    "url": "https://github.com/meadowsjared/heroprotocol-rs/issues"
   },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
   "publishConfig": {
     "access": "public"
   },

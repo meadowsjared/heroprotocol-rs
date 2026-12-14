@@ -38,6 +38,25 @@ jobs:
       - name: Build native addon
         run: npm run build
 
+      - name: Smoke-test Node.js bindings (CJS & ESM)
+        run: |
+          node -e '
+            const assert = require("assert");
+            const h = require("./");
+            const archive = h.open("test/replays/towers-of-doom.StormReplay");
+            assert.strictEqual(archive.baseBuild, 66488);
+            const details = archive.get(h.DETAILS);
+            assert.strictEqual(details.m_title, "Towers of Doom");
+            const filtered = archive.get(h.GAME_EVENTS, { eventIds: [27] });
+            assert.ok(Array.isArray(filtered) && filtered.length > 0);
+          '
+          node --input-type=module -e '
+            import assert from "assert";
+            import { open, DETAILS } from "./index.mjs";
+            const details = open("test/replays/towers-of-doom.StormReplay").get(DETAILS);
+            assert.strictEqual(details.m_title, "Towers of Doom");
+          '
+
       - name: Bump patch version and push
         run: |
           git config user.name "github-actions[bot]"
