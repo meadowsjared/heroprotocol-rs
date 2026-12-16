@@ -6,7 +6,7 @@ use crate::decoders::{BitPackedDecoder, Decoder, JsonSink, ValueSink, VersionDec
 use crate::error::{Error, Result};
 use crate::mpq::MpqArchive;
 use crate::protocol::{EventFilter, Protocol};
-use crate::protocols::{default_protocol, get_protocol};
+use crate::protocols::{default_protocol, get_protocol, latest_protocol};
 
 pub const HEADER: &str = "header";
 pub const DETAILS: &str = "replay.details";
@@ -37,17 +37,29 @@ pub struct ReplayArchive {
 impl ReplayArchive {
     /// Open a `.StormReplay` file from disk and detect its protocol build.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        Self::open_with_options(path, false)
+    }
+
+    /// Open a `.StormReplay` file from disk, optionally falling back to the latest
+    /// known protocol when `allow_unknown_build` is `true`.
+    pub fn open_with_options<P: AsRef<Path>>(path: P, allow_unknown_build: bool) -> Result<Self> {
         let mpq = MpqArchive::open(path)?;
-        Self::from_mpq(mpq)
+        Self::from_mpq(mpq, allow_unknown_build)
     }
 
     /// Parse a `.StormReplay` from in-memory bytes and detect its protocol build.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let mpq = MpqArchive::from_bytes(bytes, true)?;
-        Self::from_mpq(mpq)
+        Self::from_bytes_with_options(bytes, false)
     }
 
-    fn from_mpq(mpq: MpqArchive) -> Result<Self> {
+    /// Parse a `.StormReplay` from in-memory bytes, optionally falling back to the latest
+    /// known protocol when `allow_unknown_build` is `true`.
+    pub fn from_bytes_with_options(bytes: Vec<u8>, allow_unknown_build: bool) -> Result<Self> {
+        let mpq = MpqArchive::from_bytes(bytes, true)?;
+        Self::from_mpq(mpq, allow_unknown_build)
+    }
+
+    fn from_mpq(mpq: MpqArchive, allow_unknown_build: bool) -> Result<Self> {
         let user_data = mpq
             .user_data_content()
             .ok_or_else(|| Error::InvalidMpqHeader("missing MPQ user data header".to_string()))?;
@@ -60,7 +72,11 @@ impl ReplayArchive {
             .ok_or_else(|| Error::Corrupted("missing m_version.m_baseBuild in header".to_string()))?
             as u32;
 
-        let protocol = get_protocol(base_build).ok_or(Error::UnsupportedProtocol(base_build))?;
+        let protocol = if allow_unknown_build {
+            get_protocol(base_build).unwrap_or_else(latest_protocol)
+        } else {
+            get_protocol(base_build).ok_or(Error::UnsupportedProtocol(base_build))?
+        };
         let header = protocol.decode_replay_header(user_data)?;
 
         Ok(Self {

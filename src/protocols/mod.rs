@@ -76,3 +76,8 @@ pub fn get_protocol(build: u32) -> Option<&'static Protocol> {
 pub fn default_protocol() -> &'static Protocol {
     &p_29406::PROTOCOL
 }
+
+/// The latest known protocol definition, used as a fallback when unknown builds are allowed.
+pub fn latest_protocol() -> &'static Protocol {
+    &p_85027::PROTOCOL
+}

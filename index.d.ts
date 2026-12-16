@@ -24,9 +24,14 @@ export type ReplayPart =
   | typeof TRACKER_EVENTS
   | typeof ATTRIBUTES_EVENTS;
 
+export interface OpenOptions {
+  allowUnknownBuild?: boolean;
+}
+
 export interface GetOptions {
   events?: string[];
   eventIds?: number[];
+  allowUnknownBuild?: boolean;
 }
 
 export interface PartRequest {
@@ -201,8 +206,8 @@ export interface ReplayAttributesEvents {
 
 export class ReplayArchive {
   private constructor();
-  static open(path: string): ReplayArchive;
-  static fromBuffer(buffer: Buffer): ReplayArchive;
+  static open(path: string, options?: OpenOptions): ReplayArchive;
+  static fromBuffer(buffer: Buffer, options?: OpenOptions): ReplayArchive;
   readonly baseBuild: number;
   header(): ReplayHeader;
   get(part: typeof HEADER, options?: GetOptions): ReplayHeader;
@@ -217,7 +222,7 @@ export class ReplayArchive {
   readRaw(filename: string): Buffer;
 }
 
-export function open(path: string): ReplayArchive;
+export function open(path: string, options?: OpenOptions): ReplayArchive;
 export function get(part: typeof HEADER, file: string | ReplayArchive, options?: GetOptions): ReplayHeader;
 export function get(part: typeof DETAILS, file: string | ReplayArchive, options?: GetOptions): ReplayDetails;
 export function get(part: typeof INITDATA, file: string | ReplayArchive, options?: GetOptions): ReplayInitData;
@@ -226,4 +231,4 @@ export function get(part: typeof MESSAGE_EVENTS, file: string | ReplayArchive, o
 export function get(part: typeof TRACKER_EVENTS, file: string | ReplayArchive, options?: GetOptions): TrackerEvent[];
 export function get(part: typeof ATTRIBUTES_EVENTS, file: string | ReplayArchive, options?: GetOptions): ReplayAttributesEvents;
 export function get(part: string, file: string | ReplayArchive, options?: GetOptions): Buffer | undefined;
-export function getMany(requests: PartRequest[], file: string | ReplayArchive): Record<string, unknown>;
+export function getMany(requests: PartRequest[], file: string | ReplayArchive, options?: OpenOptions): Record<string, unknown>;

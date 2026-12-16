@@ -22,21 +22,24 @@ const FILES = [
 const PARSED_PARTS = new Set(FILES);
 
 let cachedPath = null;
+let cachedAllowUnknown = false;
 let cachedArchive = null;
 
-function openCached(file) {
+function openCached(file, options) {
   const resolved = path.resolve(file);
-  if (cachedArchive && cachedPath === resolved) {
+  const allowUnknownBuild = Boolean(options && options.allowUnknownBuild);
+  if (cachedArchive && cachedPath === resolved && cachedAllowUnknown === allowUnknownBuild) {
     return cachedArchive;
   }
-  const archive = native.open(resolved);
+  const archive = native.open(resolved, allowUnknownBuild ? { allowUnknownBuild: true } : undefined);
   cachedPath = resolved;
+  cachedAllowUnknown = allowUnknownBuild;
   cachedArchive = archive;
   return archive;
 }
 
 function get(part, file, options) {
-  const archive = typeof file === "string" ? openCached(file) : file;
+  const archive = typeof file === "string" ? openCached(file, options) : file;
   if (PARSED_PARTS.has(part)) {
     return archive.get(part, options);
   }
@@ -50,8 +53,8 @@ function get(part, file, options) {
   }
 }
 
-function getMany(requests, file) {
-  const archive = typeof file === "string" ? openCached(file) : file;
+function getMany(requests, file, options) {
+  const archive = typeof file === "string" ? openCached(file, options) : file;
   return archive.getMany(requests);
 }
 

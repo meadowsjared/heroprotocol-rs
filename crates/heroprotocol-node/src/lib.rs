@@ -284,9 +284,15 @@ impl ValueSink for NapiSink {
 }
 
 #[napi(object)]
+pub struct OpenOptions {
+    pub allow_unknown_build: Option<bool>,
+}
+
+#[napi(object)]
 pub struct GetOptions {
     pub events: Option<Vec<String>>,
     pub event_ids: Option<Vec<u32>>,
+    pub allow_unknown_build: Option<bool>,
 }
 
 #[napi(object)]
@@ -326,16 +332,18 @@ pub struct ReplayArchive {
 impl ReplayArchive {
     /// Open a `.StormReplay` file from disk.
     #[napi(factory)]
-    pub fn open(path: String) -> Result<Self> {
-        let inner = RustReplayArchive::open(&path)
+    pub fn open(path: String, options: Option<OpenOptions>) -> Result<Self> {
+        let allow_unknown = options.and_then(|o| o.allow_unknown_build).unwrap_or(false);
+        let inner = RustReplayArchive::open_with_options(&path, allow_unknown)
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(Self { inner })
     }
 
     /// Parse a `.StormReplay` from an in-memory Node.js `Buffer`.
     #[napi(factory)]
-    pub fn from_buffer(buffer: Buffer) -> Result<Self> {
-        let inner = RustReplayArchive::from_bytes(buffer.to_vec())
+    pub fn from_buffer(buffer: Buffer, options: Option<OpenOptions>) -> Result<Self> {
+        let allow_unknown = options.and_then(|o| o.allow_unknown_build).unwrap_or(false);
+        let inner = RustReplayArchive::from_bytes_with_options(buffer.to_vec(), allow_unknown)
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(Self { inner })
     }
@@ -423,8 +431,8 @@ impl ReplayArchive {
 
 /// Open a `.StormReplay` file and return a `ReplayArchive`.
 #[napi]
-pub fn open(path: String) -> Result<ReplayArchive> {
-    ReplayArchive::open(path)
+pub fn open(path: String, options: Option<OpenOptions>) -> Result<ReplayArchive> {
+    ReplayArchive::open(path, options)
 }
 
 /// Open a `.StormReplay` file and decode a single section.
@@ -435,8 +443,12 @@ pub fn get(
     path: String,
     options: Option<GetOptions>,
 ) -> Result<JsUnknown> {
-    let archive =
-        RustReplayArchive::open(&path).map_err(|e| Error::from_reason(e.to_string()))?;
+    let allow_unknown = options
+        .as_ref()
+        .and_then(|o| o.allow_unknown_build)
+        .unwrap_or(false);
+    let archive = RustReplayArchive::open_with_options(&path, allow_unknown)
+        .map_err(|e| Error::from_reason(e.to_string()))?;
     let mut sink = NapiSink::new(&env).map_err(|e| Error::from_reason(e.to_string()))?;
     let mut name_refs = Vec::new();
     let mut id_vals = Vec::new();
